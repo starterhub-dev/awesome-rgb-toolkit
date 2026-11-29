@@ -1,5 +1,17 @@
 const DATE_RE = /^(?:\d{4}[\/-]\d{1,2}[\/-]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日)$/u;
 const EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/u;
+// pgid 卡密格式整理的邮箱登录查表：gmail→accounts.google.com、qq→mail.qq.com、
+// outlook/hotmail/live→live.com；未收录的域名用 mail.<域名>（pgid 用的是自家
+// mail.054120.xyz，本工具不用站方域名，改用通用推导）。
+function mailLoginFor(email) {
+  const m = String(email).match(/@([^@\s]+)$/u);
+  if (!m) return null;
+  const domain = m[1].toLowerCase();
+  if (/^(?:gmail|googlemail)\./u.test(domain)) return 'accounts.google.com';
+  if (/^qq\./u.test(domain)) return 'mail.qq.com';
+  if (/^(?:outlook|hotmail|live)\./u.test(domain)) return 'live.com';
+  return `mail.${domain}`;
+}
 const LABELS = [
   { key: 'account', label: '账号', aliases: '账号|帐号|帳号|帳號|用户名|账户|Apple[ \\t]*ID|Instagram[ \\t]*账号|INS账号' },
   { key: 'password', label: '密码', aliases: '密码|密碼|口令' },
@@ -34,6 +46,17 @@ function looksLikeTwoFactor(value) {
 function looksLikeToken(value) {
   return /^[a-f0-9]{32,}$/iu.test(String(value));
 }
+function tryParsers(parsers, raw) {
+  for (const parser of parsers) {
+    try {
+      const parsed = parser(raw);
+      if (parsed?.ok) return parsed;
+    } catch {
+      // Parsing one candidate must never prevent other format handlers from running.
+    }
+  }
+  return null;
+}
 function parseLabeled(raw) {
   const found = new Map();
   const unmapped = [];
@@ -61,6 +84,33 @@ function parseLabeled(raw) {
   const fields = order.filter(k => found.has(k)).map(k => [LABELS.find(x => x.key === k).label, found.get(k)]);
   unmapped.forEach((line, index) => fields.push([unmapped.length === 1 ? '附加字段' : `附加字段 ${index + 1}`, line]));
   return result('带字段标签', fields, unmapped.length ? ['未识别的行已按原文作为附加字段保留。'] : []);
+}
+
+function parseLabeledInline(raw) {
+  // Single-line "账号：xxx 密码：yyy" (pgid-style de-tagging): the multi-line
+  // parseLabeled swallows the second label into the first value, so handle
+  // inline label pairs here. The whole line must be label:value pairs.
+  if (raw.includes('\n')) return null;
+  const found = new Map();
+  let rest = raw.trim();
+  while (rest) {
+    let matched = false;
+    for (const item of LABELS) {
+      const re = new RegExp(`^(?:${item.aliases})[ \\t]*[:：=][ \\t]*([^ \\t]+)(?:[ \\t]+(.*))?$`, 'iu');
+      const m = rest.match(re);
+      if (m) {
+        if (!found.has(item.key)) found.set(item.key, cleanValue(m[1]));
+        rest = (m[2] || '').trim();
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) return null;
+  }
+  if (found.size < 2) return null;
+  const order = ['account','password','email','emailPassword','twoFactor','token','friend','work','parent','birthday','phone','login'];
+  const fields = order.filter(k => found.has(k)).map(k => [LABELS.find(x => x.key === k).label, found.get(k)]);
+  return result('带字段标签', fields);
 }
 
 function parseInstagramLayout(raw) {
@@ -94,24 +144,76 @@ function parseAppleCompact(raw) {
   return result('六字段紧凑格式', fields, parts.length > 6 ? ['生日后的额外文本已保留为附加字段，请核对其含义。'] : []);
 }
 
+function parseSmsCode(raw) {
+  // pgid-style SMS-code formats. Runs before colon/pipe splitting so URLs
+  // are never torn apart by the generic ":" separator.
+  const trimmed = raw.trim();
+  const lines = trimmed.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  const urlAfter = (text, prefixRe) => {
+    const m = text.match(prefixRe);
+    if (!m) return null;
+    const rest = text.slice(m[0].length).trim().split(/\s+/u)[0] || '';
+    return /^https?:\/\//iu.test(rest) ? rest : null;
+  };
+  // 1) "接码链接：https://..." or "接码地址：https://..." (single line).
+  if (lines.length === 1) {
+    const link = urlAfter(trimmed, /^接码(?:链接|地址)[ \t]*[:：][ \t]*/u);
+    if (link) {
+      return result('接码链接格式', [
+        ['手机号1', '（空）'],
+        ['接码链接1', link],
+      ], ['接码请优先用电脑客户端，手机客户端可能因环境风控收不到码。']);
+    }
+    // 2) "美国号码：xxx" (optionally followed by "接码链接：https://...").
+    const numMatch = trimmed.match(/^美国号码[ \t]*[:：][ \t]*(\+?\d{6,15})/u);
+    if (numMatch) {
+      const rest = trimmed.slice(numMatch[0].length);
+      const link2 = urlAfter(rest.trim(), /^接码(?:链接|地址)[ \t]*[:：][ \t]*/u);
+      if (link2) {
+        return result('接码链接格式', [
+          ['手机号1', numMatch[1]],
+          ['接码链接1', link2],
+        ], ['接码请优先用电脑客户端，手机客户端可能因环境风控收不到码。']);
+      }
+      return result('接码号码格式', [['账号', numMatch[1]]]);
+    }
+    return null;
+  }
+  // 3) codex short-lived code: line 1 is the SMS code, line 2 is the link.
+  if (lines.length === 2) {
+    const link = urlAfter(lines[1], /^接码(?:链接|地址)[ \t]*[:：][ \t]*/u);
+    if (link && /^[A-Za-z0-9][A-Za-z0-9\-_]{3,31}$/u.test(lines[0]) && !lines[0].includes('@')) {
+      return result('接码短信格式', [
+        ['账号', lines[0]],
+        ['接码链接1', link],
+      ]);
+    }
+  }
+  return null;
+}
+
 function splitDash(raw) {
   // Three or more consecutive hyphens are treated as a field separator.
   const parts = raw.trim().split(/-{3,}/u).map(cleanValue).filter(Boolean);
-  if (parts.length < 3) return null;
+  if (parts.length < 2) return null;
   const fields = [['账号', parts[0]], ['密码', parts[1]]];
+  if (parts.length === 2) return result('横线分隔格式', fields);
   const hasCountrySuffix = /^[A-Z]{2}$/iu.test(parts.at(-1));
   const logicalEnd = hasCountrySuffix ? parts.length - 1 : parts.length;
+  const pushLogin = (email) => {
+    const login = mailLoginFor(email);
+    if (login) fields.push(['邮箱登录地址', login]);
+  };
   if (EMAIL_RE.test(parts[2])) {
     fields.push(['邮箱', parts[2]]);
     if (parts[3] && logicalEnd > 3) fields.push(['邮箱密码', parts[3]]);
-    // Outlook/Hotmail/Live mailboxes use live.com as the login entry, matching the
-    // compact credential-card format. A trailing two-letter region code is omitted.
-    if (/(?:@)(?:outlook|hotmail|live)\./iu.test(parts[2])) {
-      fields.push(['邮箱登录地址', 'live.com']);
-    }
+    // pgid labels the 3rd field "辅助邮箱" when the account itself is a Gmail address.
+    if (/^[^@\s]+@gmail\.com$/iu.test(parts[0])) fields[2] = ['辅助邮箱', parts[2]];
+    pushLogin(parts[2]);
   } else if (parts[3] && EMAIL_RE.test(parts[3])) {
     fields.push([looksLikeTwoFactor(parts[2]) ? '2FA代码' : '附加字段', parts[2]], ['邮箱', parts[3]]);
     if (parts[4] && logicalEnd > 4) fields.push(['邮箱密码', parts[4]]);
+    pushLogin(parts[3]);
   } else {
     fields.push(['附加字段', parts.slice(2, logicalEnd).join(' | ')]);
     return result('横线分隔格式', fields, ['字段位置无法完全确认，请核对附加字段。']);
@@ -122,16 +224,39 @@ function splitDash(raw) {
   return result('横线分隔格式', fields, warnings);
 }
 
+function splitColonPipe(raw) {
+  // pgid treats ":" and "|" like "----" for 2-4 field records. URLs are
+  // excluded here (they contain "://") and are handled by parseSmsCode first.
+  if (raw.includes('://') || !/[:|]/u.test(raw)) return null;
+  const parts = raw.trim().split(/[:|]/u).map(cleanValue);
+  if (parts.length < 2 || parts.length > 5 || parts.some(p => p === '')) return null;
+  // 2 fields always accepted; 3+ fields require the 3rd to be an email.
+  if (parts.length >= 3 && !EMAIL_RE.test(parts[2])) return null;
+  const fields = [['账号', parts[0]], ['密码', parts[1]]];
+  if (parts.length >= 3) {
+    const hasCountrySuffix = parts.length === 5 && /^[A-Z]{2}$/iu.test(parts[4]);
+    fields.push(['邮箱', parts[2]]);
+    if (parts[3]) fields.push(['邮箱密码', parts[3]]);
+    const login = mailLoginFor(parts[2]);
+    if (login) fields.push(['邮箱登录地址', login]);
+    if (hasCountrySuffix) return result('冒号/竖线分隔格式', fields, ['末尾疑似地区代码，暂未纳入结果。']);
+  }
+  return result('冒号/竖线分隔格式', fields);
+}
+
 function parseComma(raw) {
   if (!raw.includes(',')) return null;
   const parts = raw.split(',').map(cleanValue);
-  if (parts.length < 3) return null;
+  if (parts.length < 2) return null;
   const fields = [['账号', parts[0]], ['密码', parts[1]]];
+  if (parts.length === 2) return result('逗号分隔格式', fields);
   const mailIdx = emailIndex(parts, 2);
   if (mailIdx >= 0) {
     if (mailIdx > 2) fields.push(['前置附加字段', parts.slice(2, mailIdx).join(', ')]);
     fields.push(['邮箱', parts[mailIdx]]);
     if (parts[mailIdx + 1]) fields.push(['邮箱密码', parts[mailIdx + 1]]);
+    const login = mailLoginFor(parts[mailIdx]);
+    if (login) fields.push(['邮箱登录地址', login]);
     // For longer CSV rows, retain all remaining columns explicitly rather than dropping them.
     if (parts.length >= 6 && mailIdx === 2) {
       const extra1 = parts[mailIdx + 2] || '';
@@ -163,8 +288,11 @@ function parseWhitespace(raw) {
   if (parts.length === 2) {
     const fields = [['账号', parts[0]], ['密码', parts[1]]];
     if (EMAIL_RE.test(parts[0])) {
-      fields.push(['邮箱账号', parts[0]]);
-      if (/@(?:outlook|hotmail|live)\./iu.test(parts[0])) fields.push(['邮箱登录地址', 'live.com']);
+      // pgid expands "email + password" into five lines: account, password,
+      // mail login address, mail account, password again.
+      const login = mailLoginFor(parts[0]);
+      if (login) fields.push(['邮箱登录地址', login]);
+      fields.push(['邮箱账号', parts[0]], ['密码', parts[1]]);
     }
     return result('双字段空白分隔格式', fields);
   }
@@ -180,7 +308,14 @@ function parseWhitespace(raw) {
       if (beforeEmail.length) fields.push(['前置附加字段', beforeEmail.join(' ')]);
       fields.push(['邮箱', parts[eIdx]]);
     }
-    if (parts[eIdx + 1]) fields.push(['邮箱附加字段', parts[eIdx + 1]]);
+    const login = (eIdx === 2 && parts.length === 4) ? null : mailLoginFor(parts[eIdx]);
+    if (login) fields.push(['邮箱登录地址', login]);
+    if (parts[eIdx + 1]) {
+      // Tab-separated 4-field card (pgid): the 4th column is the mailbox password,
+      // and this layout carries no mail login row.
+      if (eIdx === 2 && parts.length === 4) fields.push(['邮箱密码', parts[eIdx + 1]]);
+      else fields.push(['邮箱附加字段', parts[eIdx + 1]]);
+    }
     if (parts.length > eIdx + 2) fields.push(['尾部字段', parts.slice(eIdx + 2).join(' ')]);
   } else {
     fields.push(['附加字段', parts.slice(2).join(' ')]);
@@ -188,18 +323,37 @@ function parseWhitespace(raw) {
   return result('空白分隔格式', fields, ['未标注字段按原顺序保留为附加字段，没有自动猜测其含义。']);
 }
 
+function parseSingleField(raw) {
+  // pgid fallback: a lone token with no separator is a single account.
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/u.test(trimmed) || trimmed.includes('\n')) return null;
+  return result('单字段', [['账号', trimmed]]);
+}
+
+const SINGLE_LINE_PARSERS = [parseLabeledInline, splitDash, parseComma, splitColonPipe, parseWhitespace, parseSingleField];
+const MULTI_LINE_PARSERS = [parseLabeled, parseInstagramLayout, parseAppleCompact, parseSmsCode];
+
 export function parseText(input) {
   const raw = String(input ?? '').replace(/\u0000/g, '').trim();
   if (!raw) return { ok: false, format: '', fields: [], text: '', warnings: [], error: '请先粘贴文本。' };
-  const parsers = [parseLabeled, parseInstagramLayout, parseAppleCompact, splitDash, parseComma, parseWhitespace];
-  for (const parser of parsers) {
-    try {
-      const parsed = parser(raw);
-      if (parsed?.ok) return parsed;
-    } catch (error) {
-      // Parsing one candidate must never prevent other format handlers from running.
+  const parsed = tryParsers(MULTI_LINE_PARSERS, raw);
+  if (parsed) return parsed;
+  // Batch mode (pgid): multiple lines are parsed one by one, each rendered
+  // as its own "卡密N整理" block; blank lines are skipped.
+  const lines = raw.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  if (lines.length >= 2) {
+    const blocks = [];
+    for (const line of lines) {
+      const one = tryParsers([parseSmsCode, ...SINGLE_LINE_PARSERS], line);
+      if (!one) return { ok: false, format: '', fields: [], text: '', warnings: [], error: '暂时无法可靠识别。请检查分隔符，或改用一行一个“字段名：内容”的形式。' };
+      blocks.push(one);
     }
+    const text = blocks.map((block, index) => `卡密${index + 1}整理\n${block.text}`).join('\n\n');
+    const warnings = [...new Set(blocks.flatMap(block => block.warnings))];
+    return { ok: true, format: '批量整理', fields: blocks.flatMap(block => block.fields), text, warnings };
   }
+  const single = tryParsers(SINGLE_LINE_PARSERS, raw);
+  if (single) return single;
   return { ok: false, format: '', fields: [], text: '', warnings: [], error: '暂时无法可靠识别。请检查分隔符，或改用一行一个“字段名：内容”的形式。' };
 }
 
@@ -209,5 +363,10 @@ export const supportedFormatSummary = [
   '固定六字段并以日期结尾的紧凑文本',
   '连续三个或更多横线分隔的文本',
   '逗号分隔文本',
+  '冒号或竖线分隔文本',
   '空格、制表符或换行分隔的简单文本',
+  '单字段文本',
+  '接码链接、接码号码与短信码格式',
+  '多行批量整理（每行一个卡密）',
+  '邮箱登录地址自动推导',
 ];

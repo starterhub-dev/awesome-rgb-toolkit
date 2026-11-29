@@ -71,11 +71,11 @@ footer{padding:18px 0 0;color:var(--muted);font-size:12px}
   <section class="card">
     <label for="source">原始文本</label>
     <textarea id="source" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴需要整理的文本…&#10;例如：字段一 字段二 字段三 字段四"></textarea>
-    <p class="hint">支持带字段标签、日期后附注、连续横线、逗号、空格、制表符和换行分隔。未明确识别的列会按原顺序保留，不会静默丢弃。</p>
+    <p class="hint">支持带字段标签、连续横线、逗号、冒号、竖线、空格、制表符和换行分隔；多行批量逐条整理；接码链接与号码也能识别。未明确识别的列会按原顺序保留，不会静默丢弃。</p>
     <div class="rules">
       <div class="rule"><strong>字段标签</strong><span>识别“字段名：内容”</span></div>
-      <div class="rule"><strong>多种分隔符</strong><span>横线、逗号、空格与换行</span></div>
-      <div class="rule"><strong>保留未知列</strong><span>无法确认时不擅自丢字段</span></div>
+      <div class="rule"><strong>多种分隔符</strong><span>横线、逗号、冒号、竖线、空格</span></div>
+      <div class="rule"><strong>批量与接码</strong><span>多行逐条整理，也认接码链接</span></div>
     </div>
     <div class="actions">
       <button class="primary" id="decode" type="button">解码并整理</button>
@@ -95,7 +95,7 @@ footer{padding:18px 0 0;color:var(--muted);font-size:12px}
     <strong>隐私提示</strong>
     <p class="hint">此页面只在浏览器本地处理文本，不含 API 请求、远程提交或自动保存逻辑。仍请谨慎处理真实密码、验证码种子或其他敏感信息，勿在公共设备上使用。</p>
   </section>
-  <footer>AWESOME RGB TOOLKIT · Decoder v0.3</footer>
+  <footer>AWESOME RGB TOOLKIT · Decoder v0.4</footer>
 </main>
 <script type="module">
 import { parseText, supportedFormatSummary } from './decoder-engine.mjs';

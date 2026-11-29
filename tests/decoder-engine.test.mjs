@@ -72,4 +72,65 @@ assert.equal(simpleEmail.format, '双字段空白分隔格式');
 assert.ok(simpleEmail.text.includes('邮箱登录地址：live.com'));
 
 assert.equal(parseText('   ').ok, false);
-console.log('decoder-engine regression tests passed (14 cases)');
+
+// pgid-format additions (2026-11-29): two-field dash, mail login lookup,
+// colon/pipe/comma two-field, single field, space email expansion,
+// tab four-field, SMS-code formats, batch mode, inline labels.
+const dashTwo = parseText('demoUser----DemoPass!');
+assert.equal(dashTwo.format, '横线分隔格式');
+assert.ok(dashTwo.text.includes('账号：demoUser'));
+assert.ok(dashTwo.text.includes('密码：DemoPass!'));
+
+const gmailLogin = parseText('demoUser----DemoPass!----user@gmail.com');
+assert.ok(gmailLogin.text.includes('邮箱登录地址：accounts.google.com'));
+const qqLogin = parseText('demoUser----DemoPass!----user@qq.com');
+assert.ok(qqLogin.text.includes('邮箱登录地址：mail.qq.com'));
+const unknownLogin = parseText('demoUser----DemoPass!----user@unknown.test');
+assert.ok(unknownLogin.text.includes('邮箱登录地址：mail.unknown.test'));
+
+const colonTwo = parseText('demoUser:DemoPass!');
+assert.equal(colonTwo.format, '冒号/竖线分隔格式');
+assert.ok(colonTwo.text.includes('账号：demoUser'));
+const pipeTwo = parseText('demoUser|DemoPass!');
+assert.equal(pipeTwo.format, '冒号/竖线分隔格式');
+const commaTwo = parseText('demoUser,DemoPass!');
+assert.equal(commaTwo.format, '逗号分隔格式');
+assert.ok(commaTwo.text.includes('密码：DemoPass!'));
+
+const single = parseText('demoUser');
+assert.equal(single.format, '单字段');
+assert.ok(single.text.includes('账号：demoUser'));
+
+const spaceEmail = parseText('user@example.com DemoPass!');
+assert.ok(spaceEmail.text.includes('邮箱登录地址：mail.example.com'));
+assert.ok(spaceEmail.text.includes('邮箱账号：user@example.com'));
+assert.ok(spaceEmail.text.match(/密码：DemoPass!/g).length === 2);
+
+const tabFour = parseText('demoUser\tDemoPass!\tuser@example.com\tMailPass');
+assert.ok(tabFour.text.includes('邮箱密码：MailPass'));
+
+const smsLink = parseText('接码链接：https://example.com/sms?token=abc123');
+assert.equal(smsLink.format, '接码链接格式');
+assert.ok(smsLink.text.includes('接码链接1：https://example.com/sms?token=abc123'));
+const usNumber = parseText('美国号码：15551234567');
+assert.equal(usNumber.format, '接码号码格式');
+assert.ok(usNumber.text.includes('账号：15551234567'));
+const codex = parseText('SMS-XXXX-XXXX\n\n接码地址：https://example.com/sms');
+assert.equal(codex.format, '接码短信格式');
+assert.ok(codex.text.includes('账号：SMS-XXXX-XXXX'));
+assert.ok(codex.text.includes('接码链接1：https://example.com/sms'));
+
+const batch = parseText('demoUser----DemoPass!\nuser2----Pass2----user2@example.com\nuser3----Pass3----user3@example.com----Mail3');
+assert.equal(batch.format, '批量整理');
+assert.ok(batch.text.includes('卡密1整理'));
+assert.ok(batch.text.includes('卡密3整理'));
+assert.ok(batch.text.includes('邮箱：user2@example.com'));
+assert.ok(batch.text.includes('邮箱密码：Mail3'));
+
+const labeledInline = parseText('账号：demoUser 密码：DemoPass!');
+assert.equal(labeledInline.format, '带字段标签');
+assert.ok(labeledInline.text.includes('账号：demoUser'));
+assert.ok(labeledInline.text.includes('密码：DemoPass!'));
+assert.ok(!labeledInline.text.includes('账号：账号：'));
+
+console.log('decoder-engine regression tests passed (29 cases)');
