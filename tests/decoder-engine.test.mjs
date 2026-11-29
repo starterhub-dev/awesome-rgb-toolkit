@@ -133,4 +133,51 @@ assert.ok(labeledInline.text.includes('账号：demoUser'));
 assert.ok(labeledInline.text.includes('密码：DemoPass!'));
 assert.ok(!labeledInline.text.includes('账号：账号：'));
 
-console.log('decoder-engine regression tests passed (29 cases)');
+// Real pgid samples (2026-11-29): 20 issued cards, all placeholders here.
+const tabTwoFactor = parseText('demoUser\tDemoPass!\tBQZW5DXZOWUHHDSDDPIJT2G3H2APMDUU');
+assert.ok(tabTwoFactor.text.includes('2FA代码：BQZW5DXZOWUHHDSDDPIJT2G3H2APMDUU'));
+
+const groupedTwoFactor = parseText('61581666051158\tgskdgi@28\tZGFX IDTR V5MP TYYJ YPXX XZ7Z 7QMT HDVC');
+assert.ok(groupedTwoFactor.text.includes('2FA代码：ZGFX IDTR V5MP TYYJ YPXX XZ7Z 7QMT HDVC'));
+
+const gmailAux = parseText('demo@gmail.com\tDemoPass!\tother@gmail.com');
+assert.ok(gmailAux.text.includes('辅助邮箱：other@gmail.com'));
+assert.ok(!gmailAux.text.includes('邮箱登录地址'));
+
+const dashTwoFactorAux = parseText('demo@gmail.com----DemoPass!----QHEKZQDRHL4DEWFEUYICPSD5YUAKCB4D----other@example.com');
+assert.ok(dashTwoFactorAux.text.includes('辅助邮箱：other@example.com'));
+assert.ok(dashTwoFactorAux.text.includes('2FA代码：QHEKZQDRHL4DEWFEUYICPSD5YUAKCB4D'));
+
+const gluedLabels = parseText('账号：demo@x.com密码：DemoPass!密保（朋友：fr11工作：wk22父母：pa33）生日：1990-01-01');
+assert.equal(gluedLabels.format, '带字段标签');
+assert.ok(gluedLabels.text.includes('账号：demo@x.com'));
+assert.ok(gluedLabels.text.includes('密码：DemoPass!'));
+assert.ok(gluedLabels.text.includes('朋友：fr11'));
+assert.ok(gluedLabels.text.includes('生日：1990-01-01'));
+
+const mixed = parseText('demoUser----DemoPass!----demo@hotmail.com|MailPass|M.C534_BL2.0|9e5f94bc-e8a4-4e73-b8be-63364c29d753----NMD3N7YTJ5JWYDPG----da65717ada0cabf275e450272d981e0bffd8dd0b');
+assert.equal(mixed.format, '混合分隔格式');
+assert.ok(mixed.text.includes('邮箱：demo@hotmail.com'));
+assert.ok(mixed.text.includes('邮箱密码：MailPass'));
+assert.ok(mixed.text.includes('2FA代码：NMD3N7YTJ5JWYDPG'));
+assert.ok(mixed.text.includes('Token：da65717ada0cabf275e450272d981e0bffd8dd0b'));
+assert.ok(mixed.text.includes('邮箱登录地址：live.com'));
+
+const commaInPassword = parseText('demo@gmail.com\tIffyfzrats-StgzDrafs,a-TsFDstafs\tother@gmail.com');
+assert.equal(commaInPassword.format, '空白分隔格式');
+assert.ok(commaInPassword.text.includes('密码：Iffyfzrats-StgzDrafs,a-TsFDstafs'));
+assert.ok(commaInPassword.text.includes('辅助邮箱：other@gmail.com'));
+
+const pickup = parseText('取卡地址：https://quka.tgsms.vip/api?token=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789');
+assert.equal(pickup.format, '取卡链接格式');
+assert.ok(pickup.text.includes('Token：abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'));
+
+const dashTailExtra = parseText('demoUser----DemoPass!----demo@outlook.com----MailPass----MY----1000fs');
+assert.ok(dashTailExtra.text.includes('附加字段：MY | 1000fs'));
+
+const smsGlued = parseText('美国号码：5309510523接码链接：https://sms222.us?token=abc123请注意发码后才有信息');
+assert.ok(smsGlued.text.includes('手机号1：5309510523'));
+assert.ok(smsGlued.text.includes('接码链接1：https://sms222.us?token=abc123'));
+assert.ok(!smsGlued.text.includes('请注意'));
+
+console.log('decoder-engine regression tests passed (39 cases)');

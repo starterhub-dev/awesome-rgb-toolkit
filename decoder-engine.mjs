@@ -1,5 +1,5 @@
 const DATE_RE = /^(?:\d{4}[\/-]\d{1,2}[\/-]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日)$/u;
-const EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/u;
+const EMAIL_RE = /^[^\s@,;|]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/u;
 // pgid 卡密格式整理的邮箱登录查表：gmail→accounts.google.com、qq→mail.qq.com、
 // outlook/hotmail/live→live.com；未收录的域名用 mail.<域名>（pgid 用的是自家
 // mail.054120.xyz，本工具不用站方域名，改用通用推导）。
@@ -113,6 +113,76 @@ function parseLabeledInline(raw) {
   return result('带字段标签', fields);
 }
 
+function parseLabeledGlued(raw) {
+  // Labels glued together with no spaces or newlines, e.g.
+  // "账号：x密码：y密保（朋友：a工作：b父母：c）生日：d".
+  if (raw.includes('\n')) return null;
+  const hits = [];
+  for (const item of LABELS) {
+    const re = new RegExp(`(?:${item.aliases})[ \\t]*[:：=][ \\t]*`, 'giu');
+    let m;
+    while ((m = re.exec(raw)) !== null) hits.push({ key: item.key, label: item.label, start: m.index, end: m.index + m[0].length });
+  }
+  if (hits.length < 2) return null;
+  // Longest match wins at the same position (e.g. "邮箱登录地址" over "邮箱").
+  hits.sort((a, b) => a.start - b.start || b.end - a.end);
+  const kept = [];
+  for (const h of hits) {
+    if (!kept.length || h.start >= kept[kept.length - 1].end) kept.push(h);
+  }
+  const seen = new Set();
+  const uniq = [];
+  for (const h of kept) if (!seen.has(h.key)) { seen.add(h.key); uniq.push(h); }
+  if (uniq.length < 2 || uniq[0].start !== 0) return null;
+  const found = new Map();
+  for (let i = 0; i < uniq.length; i++) {
+    const nextStart = i + 1 < uniq.length ? uniq[i + 1].start : raw.length;
+    let value = raw.slice(uniq[i].end, nextStart).trim();
+    // Strip wrappers like the "密保（" prefix and the closing bracket.
+    value = value.replace(/(?:密保|密保问题)[（(]$/u, '').replace(/[）)]+$/u, '').trim();
+    // Glued values are single tokens; anything with spaces is prose, not a record.
+    if (!value || /[\s，,；;]/u.test(value)) return null;
+    found.set(uniq[i].key, value);
+  }
+  if (!found.has('account') && !found.has('password') && !found.has('email')) return null;
+  const order = ['account','password','email','emailPassword','twoFactor','token','friend','work','parent','birthday','phone','login'];
+  const fields = order.filter(k => found.has(k)).map(k => [LABELS.find(x => x.key === k).label, found.get(k)]);
+  return result('带字段标签', fields);
+}
+
+function parsePickupLink(raw) {
+  // "取卡地址：https://...?token=xxx" — pgid renders the token as both
+  // account and Token.
+  if (raw.includes('\n')) return null;
+  const m = raw.trim().match(/^(?:取卡地址|卡密地址|取卡链接)[ \t]*[:：][ \t]*(https?:\/\/\S+)$/u);
+  if (!m) return null;
+  const token = m[1].match(/[?&]token=([A-Za-z0-9]+)/u);
+  if (!token) return null;
+  return result('取卡链接格式', [['账号', token[1]], ['Token', token[1]]]);
+}
+
+function splitMixed(raw) {
+  // Dash-separated card whose mailbox segment is pipe/colon-joined, e.g.
+  // "user----pass----mail@x.com|mailpass|longtoken|uuid----123----2FA----token".
+  const dashParts = raw.trim().split(/-{3,}/u).map(cleanValue).filter(Boolean);
+  if (dashParts.length < 3 || !/[|:]/u.test(dashParts[2])) return null;
+  const sub = dashParts[2].split(/[|:]/u).map(cleanValue).filter(Boolean);
+  if (!EMAIL_RE.test(sub[0])) return null;
+  const parts = [dashParts[0], dashParts[1], ...sub, ...dashParts.slice(3)];
+  const fields = [['账号', parts[0]], ['密码', parts[1]], ['邮箱', parts[2]]];
+  if (parts[3]) fields.push(['邮箱密码', parts[3]]);
+  const login = mailLoginFor(parts[2]);
+  if (login) fields.push(['邮箱登录地址', login]);
+  const extras = [];
+  for (const part of parts.slice(4)) {
+    if (looksLikeTwoFactor(part)) fields.push(['2FA代码', part]);
+    else if (looksLikeToken(part)) fields.push(['Token', part]);
+    else extras.push(part);
+  }
+  if (extras.length) fields.push(['附加字段', extras.join(' | ')]);
+  return result('混合分隔格式', fields);
+}
+
 function parseInstagramLayout(raw) {
   const lines = raw.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
   if (lines.length < 2) return null;
@@ -152,8 +222,11 @@ function parseSmsCode(raw) {
   const urlAfter = (text, prefixRe) => {
     const m = text.match(prefixRe);
     if (!m) return null;
-    const rest = text.slice(m[0].length).trim().split(/\s+/u)[0] || '';
-    return /^https?:\/\//iu.test(rest) ? rest : null;
+    const rest = text.slice(m[0].length).trim();
+    // URLs are ASCII only: stop at CJK text glued to the link (pgid sample:
+    // "...?token=xxx请注意发码后才有信息..." must end at the token).
+    const url = rest.match(/^https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/u);
+    return url ? url[0] : null;
   };
   // 1) "接码链接：https://..." or "接码地址：https://..." (single line).
   if (lines.length === 1) {
@@ -205,22 +278,27 @@ function splitDash(raw) {
     if (login) fields.push(['邮箱登录地址', login]);
   };
   if (EMAIL_RE.test(parts[2])) {
-    fields.push(['邮箱', parts[2]]);
+    // pgid labels the 3rd field "辅助邮箱" (and drops the login row) when the
+    // account itself is a Gmail address.
+    const isAux = /^[^@\s]+@gmail\.com$/iu.test(parts[0]);
+    fields.push([isAux ? '辅助邮箱' : '邮箱', parts[2]]);
     if (parts[3] && logicalEnd > 3) fields.push(['邮箱密码', parts[3]]);
-    // pgid labels the 3rd field "辅助邮箱" when the account itself is a Gmail address.
-    if (/^[^@\s]+@gmail\.com$/iu.test(parts[0])) fields[2] = ['辅助邮箱', parts[2]];
-    pushLogin(parts[2]);
+    if (!isAux) pushLogin(parts[2]);
+    if (logicalEnd > 4) fields.push(['附加字段', parts.slice(4, logicalEnd).join(' | ')]);
   } else if (parts[3] && EMAIL_RE.test(parts[3])) {
-    fields.push([looksLikeTwoFactor(parts[2]) ? '2FA代码' : '附加字段', parts[2]], ['邮箱', parts[3]]);
+    const isAux = /^[^@\s]+@gmail\.com$/iu.test(parts[0]);
+    // pgid puts the auxiliary mailbox before the 2FA code.
+    fields.push([isAux ? '辅助邮箱' : '邮箱', parts[3]]);
     if (parts[4] && logicalEnd > 4) fields.push(['邮箱密码', parts[4]]);
-    pushLogin(parts[3]);
+    if (!isAux) pushLogin(parts[3]);
+    fields.push([looksLikeTwoFactor(parts[2]) ? '2FA代码' : '附加字段', parts[2]]);
+    if (logicalEnd > 5) fields.push(['附加字段', parts.slice(5, logicalEnd).join(' | ')]);
   } else {
     fields.push(['附加字段', parts.slice(2, logicalEnd).join(' | ')]);
     return result('横线分隔格式', fields, ['字段位置无法完全确认，请核对附加字段。']);
   }
   const warnings = [];
   if (hasCountrySuffix) warnings.push('末尾疑似地区代码，暂未纳入结果。');
-  if (logicalEnd > 5) warnings.push('存在额外尾部字段，未自动解释。');
   return result('横线分隔格式', fields, warnings);
 }
 
@@ -245,7 +323,9 @@ function splitColonPipe(raw) {
 }
 
 function parseComma(raw) {
-  if (!raw.includes(',')) return null;
+  // A Tab-separated card may contain commas inside a field (e.g. in a
+  // password); commas are data there, not separators.
+  if (!raw.includes(',') || raw.includes('\t') || raw.includes('\n')) return null;
   const parts = raw.split(',').map(cleanValue);
   if (parts.length < 2) return null;
   const fields = [['账号', parts[0]], ['密码', parts[1]]];
@@ -302,13 +382,16 @@ function parseWhitespace(raw) {
     const beforeEmail = parts.slice(2, eIdx);
     // Grouped four-character blocks are retained as one opaque supplemental field.
     const groupedCode = beforeEmail.length === 4 && beforeEmail.every(x => /^[A-Z0-9]{4}$/iu.test(x));
+    // pgid labels the mailbox "辅助邮箱" (and drops the login row) when the
+    // account itself is an email address and the mailbox is the 3rd field.
+    const emailLabel = (EMAIL_RE.test(parts[0]) && eIdx === 2) ? '辅助邮箱' : '邮箱';
     if (groupedCode) {
-      fields.push(['邮箱', parts[eIdx]], ['2FA代码', beforeEmail.join(' ')]);
+      fields.push([emailLabel, parts[eIdx]], ['2FA代码', beforeEmail.join(' ')]);
     } else {
       if (beforeEmail.length) fields.push(['前置附加字段', beforeEmail.join(' ')]);
-      fields.push(['邮箱', parts[eIdx]]);
+      fields.push([emailLabel, parts[eIdx]]);
     }
-    const login = (eIdx === 2 && parts.length === 4) ? null : mailLoginFor(parts[eIdx]);
+    const login = (emailLabel === '辅助邮箱' || (eIdx === 2 && parts.length === 4)) ? null : mailLoginFor(parts[eIdx]);
     if (login) fields.push(['邮箱登录地址', login]);
     if (parts[eIdx + 1]) {
       // Tab-separated 4-field card (pgid): the 4th column is the mailbox password,
@@ -318,7 +401,11 @@ function parseWhitespace(raw) {
     }
     if (parts.length > eIdx + 2) fields.push(['尾部字段', parts.slice(eIdx + 2).join(' ')]);
   } else {
-    fields.push(['附加字段', parts.slice(2).join(' ')]);
+    // No mailbox: a lone Base32 token or grouped four-character blocks is a 2FA code.
+    const rest = parts.slice(2);
+    if (rest.length === 1 && looksLikeTwoFactor(rest[0])) fields.push(['2FA代码', rest[0]]);
+    else if (rest.length >= 2 && rest.every(x => /^[A-Z0-9]{4}$/iu.test(x))) fields.push(['2FA代码', rest.join(' ')]);
+    else fields.push(['附加字段', rest.join(' ')]);
   }
   return result('空白分隔格式', fields, ['未标注字段按原顺序保留为附加字段，没有自动猜测其含义。']);
 }
@@ -330,7 +417,7 @@ function parseSingleField(raw) {
   return result('单字段', [['账号', trimmed]]);
 }
 
-const SINGLE_LINE_PARSERS = [parseLabeledInline, splitDash, parseComma, splitColonPipe, parseWhitespace, parseSingleField];
+const SINGLE_LINE_PARSERS = [parseLabeledInline, parseLabeledGlued, parsePickupLink, splitMixed, splitDash, parseComma, splitColonPipe, parseWhitespace, parseSingleField];
 const MULTI_LINE_PARSERS = [parseLabeled, parseInstagramLayout, parseAppleCompact, parseSmsCode];
 
 export function parseText(input) {
@@ -362,6 +449,8 @@ export const supportedFormatSummary = [
   '账号、密码和辅助信息在首行、邮箱在第二行的两行格式',
   '固定六字段并以日期结尾的紧凑文本',
   '连续三个或更多横线分隔的文本',
+  '连续横线与竖线/冒号混合分隔的文本',
+  '取卡链接（取卡地址）格式',
   '逗号分隔文本',
   '冒号或竖线分隔文本',
   '空格、制表符或换行分隔的简单文本',
