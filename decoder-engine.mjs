@@ -57,6 +57,100 @@ function tryParsers(parsers, raw) {
   }
   return null;
 }
+// Cookie 卡密（Facebook 等）：三种常见形态。
+// 1) JSON：[{"name":"c_user","value":"...","domain":".facebook.com","expires":...}, ...]
+//    或扁平对象 {"c_user":"...","sb":"..."}；
+// 2) Netscape cookies.txt：每行 7 个 Tab 分隔字段（域名、flag、路径、secure、过期、名、值）；
+// 3) 请求头：单行 "c_user=...; sb=...; datr=...;"。
+// 输出统一整理为数量、c_user、域名、最早过期（UTC 日期）、可直接导入的请求头。
+function cookieHeaderString(cookies) {
+  return cookies.map(c => `${c.name}=${c.value}`).join('; ');
+}
+function cookieExpiryDate(cookies) {
+  const times = cookies.map(c => Number(c.expires)).filter(n => Number.isFinite(n) && n > 0);
+  if (!times.length) return null;
+  const earliest = Math.min(...times);
+  const ms = earliest < 1e12 ? earliest * 1000 : earliest;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+function cookieResult(cookies, format) {
+  const fields = [['Cookie 数量', String(cookies.length)]];
+  const cUser = cookies.find(c => c.name === 'c_user');
+  if (cUser) fields.push(['c_user', cUser.value]);
+  const domains = [...new Set(cookies.map(c => c.domain).filter(Boolean))];
+  if (domains.length) fields.push(['域名', domains.join('、')]);
+  const expiry = cookieExpiryDate(cookies);
+  if (expiry) fields.push(['最早过期', expiry]);
+  fields.push(['Cookie 请求头', cookieHeaderString(cookies)]);
+  return result(format, fields, [
+    'Cookie 等同于登录凭证，请勿转发给他人。',
+    '导入方法：用 Cookie-Editor 等浏览器扩展导入上方请求头（JSON 格式也可直接导入扩展）。导入后若提示失效，可能是 Cookie 已过期，请按售后流程核实。',
+  ]);
+}
+function parseCookieJson(raw) {
+  const text = raw.trim().replace(/^(?:Cookie|cookie)[ \t]*[:：][ \t]*/u, '');
+  if (!text.startsWith('[') && !text.startsWith('{')) return null;
+  let data;
+  try { data = JSON.parse(text); } catch { return null; }
+  let cookies = null;
+  if (Array.isArray(data)) {
+    if (data.length < 2) return null;
+    if (!data.every(item => item && typeof item === 'object' && typeof item.name === 'string' && 'value' in item)) return null;
+    cookies = data.map(item => ({
+      name: item.name,
+      value: String(item.value),
+      domain: typeof item.domain === 'string' ? item.domain : '',
+      expires: item.expires ?? item.expirationDate ?? null,
+    }));
+  } else if (data && typeof data === 'object') {
+    const entries = Object.entries(data);
+    if (entries.length < 2) return null;
+    if (!entries.every(([k, v]) => /^[A-Za-z0-9_\-.]+$/u.test(k) && (typeof v === 'string' || typeof v === 'number'))) return null;
+    if (!entries.some(([, v]) => String(v).length >= 4)) return null;
+    cookies = entries.map(([k, v]) => ({ name: k, value: String(v), domain: '', expires: null }));
+  }
+  if (!cookies || cookies.length < 2) return null;
+  return cookieResult(cookies, 'Cookie（JSON）');
+}
+function parseCookieNetscape(raw) {
+  const lines = raw.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  if (!lines.length) return null;
+  const cookies = [];
+  for (const line of lines) {
+    if (line.startsWith('#') && !line.startsWith('#HttpOnly_')) continue;
+    const body = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
+    const parts = body.split('\t');
+    if (parts.length !== 7) return null;
+    const [domain, , , , expiry, name, value] = parts.map(p => p.trim());
+    if (!domain.includes('.') || !/^\d{9,}$/u.test(expiry) || !/^[A-Za-z0-9_\-]+$/u.test(name) || !value) return null;
+    cookies.push({ name, value, domain, expires: Number(expiry) });
+  }
+  if (!cookies.length) return null;
+  return cookieResult(cookies, 'Cookie（Netscape）');
+}
+function parseCookieHeader(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('\n') || !trimmed.includes(';')) return null;
+  const parts = trimmed.split(';').map(p => p.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const cookies = [];
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) return null;
+    const name = part.slice(0, eq).trim();
+    const value = part.slice(eq + 1).trim();
+    if (!/^[A-Za-z0-9_\-.]+$/u.test(name) || !value || /\s/u.test(value)) return null;
+    cookies.push({ name, value, domain: '', expires: null });
+  }
+  const hasKnown = cookies.some(c => ['c_user', 'sb', 'datr', 'm_pixel_ratio'].includes(c.name));
+  if (cookies.length < 3 && !hasKnown) return null;
+  return cookieResult(cookies, 'Cookie（请求头）');
+}
+
+const COOKIE_PARSERS = [parseCookieJson, parseCookieNetscape, parseCookieHeader];
+
 function parseLabeled(raw) {
   const found = new Map();
   const unmapped = [];
@@ -417,12 +511,16 @@ function parseSingleField(raw) {
   return result('单字段', [['账号', trimmed]]);
 }
 
-const SINGLE_LINE_PARSERS = [parseLabeledInline, parseLabeledGlued, parsePickupLink, splitMixed, splitDash, parseComma, splitColonPipe, parseWhitespace, parseSingleField];
+const SINGLE_LINE_PARSERS = [parseLabeledInline, parseLabeledGlued, parsePickupLink, splitMixed, parseCookieJson, parseCookieHeader, splitDash, parseComma, splitColonPipe, parseWhitespace, parseSingleField];
 const MULTI_LINE_PARSERS = [parseLabeled, parseInstagramLayout, parseAppleCompact, parseSmsCode];
 
 export function parseText(input) {
   const raw = String(input ?? '').replace(/\u0000/g, '').trim();
   if (!raw) return { ok: false, format: '', fields: [], text: '', warnings: [], error: '请先粘贴文本。' };
+  // Cookie 卡密优先识别：JSON/Netscape/请求头形态都会被通用分隔解析拆坏，
+  // 且多行 Netscape 会被批量模式逐行误读，所以先于一切解析器尝试。
+  const cookie = tryParsers(COOKIE_PARSERS, raw);
+  if (cookie) return cookie;
   const parsed = tryParsers(MULTI_LINE_PARSERS, raw);
   if (parsed) return parsed;
   // Batch mode (pgid): multiple lines are parsed one by one, each rendered
@@ -456,6 +554,7 @@ export const supportedFormatSummary = [
   '空格、制表符或换行分隔的简单文本',
   '单字段文本',
   '接码链接、接码号码与短信码格式',
+  'Cookie（JSON、Netscape、请求头格式）',
   '多行批量整理（每行一个卡密）',
   '邮箱登录地址自动推导',
 ];

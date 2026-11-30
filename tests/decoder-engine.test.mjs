@@ -180,4 +180,42 @@ assert.ok(smsGlued.text.includes('手机号1：5309510523'));
 assert.ok(smsGlued.text.includes('接码链接1：https://sms222.us?token=abc123'));
 assert.ok(!smsGlued.text.includes('请注意'));
 
-console.log('decoder-engine regression tests passed (39 cases)');
+// Cookie 卡密 (v0.6)：以下均为虚构示例值，仅用于测试解析逻辑。
+const cookieJson = parseText('[{"name":"c_user","value":"100012345678901","domain":".facebook.com","path":"/","expires":1893492000,"httpOnly":false,"secure":true},{"name":"sb","value":"AbCdEfGhIjKlMnOp","domain":".facebook.com","path":"/","expires":1893492000,"httpOnly":true,"secure":true},{"name":"datr","value":"XyZ1234567890","domain":".facebook.com","path":"/","expires":1893492000,"httpOnly":true,"secure":true},{"name":"m_pixel_ratio","value":"2","domain":".facebook.com","path":"/","expires":1893492000}]');
+assert.equal(cookieJson.format, 'Cookie（JSON）');
+assert.ok(cookieJson.text.includes('Cookie 数量：4'));
+assert.ok(cookieJson.text.includes('c_user：100012345678901'));
+assert.ok(cookieJson.text.includes('域名：.facebook.com'));
+assert.ok(cookieJson.text.includes('最早过期：2030-01-01'));
+assert.ok(cookieJson.text.includes('Cookie 请求头：c_user=100012345678901; sb=AbCdEfGhIjKlMnOp; datr=XyZ1234567890; m_pixel_ratio=2'));
+
+const cookieFlat = parseText('{"c_user":"100012345678901","sb":"AbCdEfGhIjKlMnOp","datr":"XyZ1234567890"}');
+assert.equal(cookieFlat.format, 'Cookie（JSON）');
+assert.ok(cookieFlat.text.includes('Cookie 数量：3'));
+assert.ok(cookieFlat.text.includes('c_user：100012345678901'));
+
+const cookieLabeledJson = parseText('Cookie：[{"name":"c_user","value":"100012345678901","domain":".facebook.com","expires":1893492000},{"name":"sb","value":"AbCdEfGhIjKlMnOp","domain":".facebook.com","expires":1893492000}]');
+assert.equal(cookieLabeledJson.format, 'Cookie（JSON）');
+assert.ok(cookieLabeledJson.text.includes('Cookie 数量：2'));
+
+const cookieNetscape = parseText('.facebook.com\tTRUE\t/\tTRUE\t1893492000\tc_user\t100012345678901\n#HttpOnly_.facebook.com\tTRUE\t/\tTRUE\t1893492000\tsb\tAbCdEfGhIjKlMnOp\n.facebook.com\tTRUE\t/\tFALSE\t1893492000\tdatr\tXyZ1234567890');
+assert.equal(cookieNetscape.format, 'Cookie（Netscape）');
+assert.ok(cookieNetscape.text.includes('Cookie 数量：3'));
+assert.ok(cookieNetscape.text.includes('c_user：100012345678901'));
+assert.ok(cookieNetscape.text.includes('最早过期：2030-01-01'));
+
+const cookieHeader = parseText('c_user=100012345678901; sb=AbCdEfGhIjKlMnOp; datr=XyZ1234567890; m_pixel_ratio=2; wd=1920x1080');
+assert.equal(cookieHeader.format, 'Cookie（请求头）');
+assert.ok(cookieHeader.text.includes('Cookie 数量：5'));
+assert.ok(cookieHeader.text.includes('c_user：100012345678901'));
+assert.ok(cookieHeader.text.includes('Cookie 请求头：c_user=100012345678901; sb=AbCdEfGhIjKlMnOp; datr=XyZ1234567890; m_pixel_ratio=2; wd=1920x1080'));
+
+const cookieSingle = parseText('c_user=100012345678901');
+assert.notEqual(cookieSingle.format, 'Cookie（请求头）');
+
+const batchCookie = parseText('demoUser----DemoPass!\nc_user=100012345678901; sb=AbCdEfGhIjKlMnOp; datr=XyZ1234567890');
+assert.equal(batchCookie.format, '批量整理');
+assert.ok(batchCookie.text.includes('卡密2整理'));
+assert.ok(batchCookie.text.includes('c_user：100012345678901'));
+
+console.log('decoder-engine regression tests passed (46 cases)');
