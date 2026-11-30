@@ -218,4 +218,44 @@ assert.equal(batchCookie.format, '批量整理');
 assert.ok(batchCookie.text.includes('卡密2整理'));
 assert.ok(batchCookie.text.includes('c_user：100012345678901'));
 
-console.log('decoder-engine regression tests passed (46 cases)');
+// Cookie 卡密 (v0.7)：Base64 编码的 Cookie 与单键包裹对象。以下均为虚构示例值。
+const wrappedCookies = [
+  { name: 'c_user', value: '100012345678901', domain: '.facebook.com', path: '/', expires: 1893492000, httpOnly: false, secure: true, sameSite: 'Lax', sourceScheme: 'Secure', sourcePort: 443 },
+  { name: 'sb', value: 'AbCdEfGhIjKlMnOp', domain: '.facebook.com', path: '/', expires: 1893492000, httpOnly: true, secure: true, sameSite: 'Lax', sourceScheme: 'Secure', sourcePort: 443 },
+  { name: 'datr', value: 'XyZ1234567890', domain: '.facebook.com', path: '/', expires: 1893492000, httpOnly: true, secure: true, sameSite: 'Lax', sourceScheme: 'Secure', sourcePort: 443 },
+];
+const cookieJsonWrapped = parseText(JSON.stringify({ cookies: wrappedCookies }));
+assert.equal(cookieJsonWrapped.format, 'Cookie（JSON）');
+assert.ok(cookieJsonWrapped.text.includes('Cookie 数量：3'));
+assert.ok(cookieJsonWrapped.text.includes('c_user：100012345678901'));
+assert.ok(cookieJsonWrapped.text.includes('最早过期：2030-01-01'));
+
+const b64Wrapped = Buffer.from(JSON.stringify({ cookies: wrappedCookies })).toString('base64');
+const cookieB64Bare = parseText(b64Wrapped);
+assert.equal(cookieB64Bare.format, 'Cookie（Base64 JSON）');
+assert.ok(cookieB64Bare.text.includes('Cookie 数量：3'));
+assert.ok(cookieB64Bare.text.includes('c_user：100012345678901'));
+
+// 真实卡形：账号|密码|2FA密钥|Base64 Cookie（faka24 Facebook 卡结构，值均为虚构）。
+const cookieB64Card = parseText(`10001234567890|aB3dE5gH7jK|ABCD234EFGH5672|${b64Wrapped}`);
+assert.equal(cookieB64Card.format, '账号 + Cookie（Base64）');
+assert.ok(cookieB64Card.text.includes('账号：10001234567890'));
+assert.ok(cookieB64Card.text.includes('密码：aB3dE5gH7jK'));
+assert.ok(cookieB64Card.text.includes('2FA代码：ABCD234EFGH5672'));
+assert.ok(cookieB64Card.text.includes('Cookie 数量：3'));
+assert.ok(cookieB64Card.text.includes('c_user：100012345678901'));
+assert.ok(cookieB64Card.text.includes('最早过期：2030-01-01'));
+assert.ok(!cookieB64Card.text.includes(b64Wrapped.slice(0, 20)));
+
+const cookieB64CardNo2FA = parseText(`10001234567890|aB3dE5gH7jK|${b64Wrapped}`);
+assert.equal(cookieB64CardNo2FA.format, '账号 + Cookie（Base64）');
+assert.ok(cookieB64CardNo2FA.text.includes('账号：10001234567890'));
+assert.ok(cookieB64CardNo2FA.text.includes('Cookie 数量：3'));
+
+// 负例：Base64 段解码后不是 Cookie JSON，不得认成 Cookie。
+const b64NotCookie = Buffer.from(JSON.stringify({ foo: 'bar' })).toString('base64');
+const cookieB64NonCookie = parseText(`demoAcct|DemoPass1|${b64NotCookie}`);
+assert.notEqual(cookieB64NonCookie.format, 'Cookie（Base64 JSON）');
+assert.notEqual(cookieB64NonCookie.format, '账号 + Cookie（Base64）');
+
+console.log('decoder-engine regression tests passed (51 cases)');

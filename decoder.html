@@ -75,7 +75,7 @@ footer{padding:18px 0 0;color:var(--muted);font-size:12px}
     <div class="rules">
       <div class="rule"><strong>字段标签</strong><span>识别“字段名：内容”</span></div>
       <div class="rule"><strong>多种分隔符</strong><span>横线、逗号、冒号、竖线、空格</span></div>
-      <div class="rule"><strong>批量与接码</strong><span>多行逐条整理，也认接码链接与 Cookie</span></div>
+      <div class="rule"><strong>批量与接码</strong><span>多行逐条整理，也认接码链接、Cookie 与 Base64 里的 Cookie</span></div>
     </div>
     <div class="actions">
       <button class="primary" id="decode" type="button">解码并整理</button>
@@ -95,7 +95,7 @@ footer{padding:18px 0 0;color:var(--muted);font-size:12px}
     <strong>隐私提示</strong>
     <p class="hint">此页面只在浏览器本地处理文本，不含 API 请求、远程提交或自动保存逻辑。仍请谨慎处理真实密码、验证码种子或其他敏感信息，勿在公共设备上使用。</p>
   </section>
-  <footer>AWESOME RGB TOOLKIT · Decoder v0.6</footer>
+  <footer>AWESOME RGB TOOLKIT · Decoder v0.7</footer>
 </main>
 <script type="module">
 import { parseText, supportedFormatSummary } from './decoder-engine.mjs';

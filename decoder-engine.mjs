@@ -66,6 +66,63 @@ function tryParsers(parsers, raw) {
 function cookieHeaderString(cookies) {
   return cookies.map(c => `${c.name}=${c.value}`).join('; ');
 }
+// 从已解析的 JSON 数据里提取 Cookie 数组：裸数组，或单键包裹的对象
+//（Chrome 导出式 {"cookies": [{...}, ...]}，键名不限，只要唯一一个数组值）。
+function cookiesFromJsonData(data) {
+  const normalize = (arr) => arr.map(item => ({
+    name: item.name,
+    value: String(item.value),
+    domain: typeof item.domain === 'string' ? item.domain : '',
+    expires: item.expires ?? item.expirationDate ?? null,
+  }));
+  if (Array.isArray(data)) {
+    if (data.length < 2) return null;
+    if (!data.every(item => item && typeof item === 'object' && typeof item.name === 'string' && 'value' in item)) return null;
+    return normalize(data);
+  }
+  if (data && typeof data === 'object') {
+    const arrays = Object.values(data).filter(v => Array.isArray(v));
+    if (arrays.length !== 1) return null;
+    const arr = arrays[0];
+    if (arr.length < 2) return null;
+    if (!arr.every(item => item && typeof item === 'object' && typeof item.name === 'string' && 'value' in item)) return null;
+    return normalize(arr);
+  }
+  return null;
+}
+// 扁平对象 {"c_user": "...", "sb": "..."}。
+function flatCookies(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const entries = Object.entries(data);
+  if (entries.length < 2) return null;
+  if (!entries.every(([k, v]) => /^[A-Za-z0-9_\-.]+$/u.test(k) && (typeof v === 'string' || typeof v === 'number'))) return null;
+  if (!entries.some(([, v]) => String(v).length >= 4)) return null;
+  return entries.map(([k, v]) => ({ name: k, value: String(v), domain: '', expires: null }));
+}
+function b64ToUtf8(b64) {
+  try {
+    const bin = typeof atob === 'function' ? atob(b64) : Buffer.from(b64, 'base64').toString('binary');
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return new TextDecoder('utf-8').decode(bytes);
+  } catch {
+    return null;
+  }
+}
+// 一段 Base64 文本解码后是 Cookie JSON（裸数组或单键包裹对象）时返回整理结果。
+function tryBase64Cookie(segment) {
+  const s = String(segment).trim();
+  if (s.length < 100 || s.length % 4 !== 0) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(s)) return null;
+  const decoded = b64ToUtf8(s);
+  if (!decoded) return null;
+  const text = decoded.trim();
+  if (!text.startsWith('[') && !text.startsWith('{')) return null;
+  let data;
+  try { data = JSON.parse(text); } catch { return null; }
+  const cookies = cookiesFromJsonData(data);
+  if (!cookies || cookies.length < 2) return null;
+  return cookieResult(cookies, 'Cookie（Base64 JSON）');
+}
 function cookieExpiryDate(cookies) {
   const times = cookies.map(c => Number(c.expires)).filter(n => Number.isFinite(n) && n > 0);
   if (!times.length) return null;
@@ -94,25 +151,38 @@ function parseCookieJson(raw) {
   if (!text.startsWith('[') && !text.startsWith('{')) return null;
   let data;
   try { data = JSON.parse(text); } catch { return null; }
-  let cookies = null;
-  if (Array.isArray(data)) {
-    if (data.length < 2) return null;
-    if (!data.every(item => item && typeof item === 'object' && typeof item.name === 'string' && 'value' in item)) return null;
-    cookies = data.map(item => ({
-      name: item.name,
-      value: String(item.value),
-      domain: typeof item.domain === 'string' ? item.domain : '',
-      expires: item.expires ?? item.expirationDate ?? null,
-    }));
-  } else if (data && typeof data === 'object') {
-    const entries = Object.entries(data);
-    if (entries.length < 2) return null;
-    if (!entries.every(([k, v]) => /^[A-Za-z0-9_\-.]+$/u.test(k) && (typeof v === 'string' || typeof v === 'number'))) return null;
-    if (!entries.some(([, v]) => String(v).length >= 4)) return null;
-    cookies = entries.map(([k, v]) => ({ name: k, value: String(v), domain: '', expires: null }));
-  }
+  const cookies = cookiesFromJsonData(data) ?? flatCookies(data);
   if (!cookies || cookies.length < 2) return null;
   return cookieResult(cookies, 'Cookie（JSON）');
+}
+// 整条是 Base64 Cookie，或账号卡密里混了一段 Base64 编码的 Cookie JSON，
+// 例如 faka24 Facebook 卡："账号|密码|2FA密钥|<Base64 Cookie JSON>"。
+// 其余段按顺序整理为账号、密码、2FA（或附加字段），Cookie 段单独拆出。
+function parseBase64CookieCard(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('\n')) return null;
+  const whole = tryBase64Cookie(trimmed);
+  if (whole) return whole;
+  const tokens = trimmed.split(/(?:-{3,}|[|:,\t ])/u).map(cleanValue).filter(Boolean);
+  if (tokens.length < 2) return null;
+  let cookieBlock = null;
+  let cookieIndex = -1;
+  for (let i = 0; i < tokens.length; i++) {
+    const hit = tryBase64Cookie(tokens[i]);
+    if (hit) { cookieBlock = hit; cookieIndex = i; break; }
+  }
+  if (!cookieBlock) return null;
+  const rest = tokens.filter((_, i) => i !== cookieIndex);
+  if (!rest.length) return cookieBlock;
+  const fields = [['账号', rest[0]]];
+  if (rest[1]) fields.push(['密码', rest[1]]);
+  for (const part of rest.slice(2)) {
+    if (looksLikeTwoFactor(part)) fields.push(['2FA代码', part]);
+    else if (looksLikeToken(part)) fields.push(['Token', part]);
+    else fields.push(['附加字段', part]);
+  }
+  fields.push(...cookieBlock.fields);
+  return result('账号 + Cookie（Base64）', fields, cookieBlock.warnings);
 }
 function parseCookieNetscape(raw) {
   const lines = raw.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
@@ -511,7 +581,7 @@ function parseSingleField(raw) {
   return result('单字段', [['账号', trimmed]]);
 }
 
-const SINGLE_LINE_PARSERS = [parseLabeledInline, parseLabeledGlued, parsePickupLink, splitMixed, parseCookieJson, parseCookieHeader, splitDash, parseComma, splitColonPipe, parseWhitespace, parseSingleField];
+const SINGLE_LINE_PARSERS = [parseLabeledInline, parseLabeledGlued, parsePickupLink, splitMixed, parseCookieJson, parseCookieHeader, parseBase64CookieCard, splitDash, parseComma, splitColonPipe, parseWhitespace, parseSingleField];
 const MULTI_LINE_PARSERS = [parseLabeled, parseInstagramLayout, parseAppleCompact, parseSmsCode];
 
 export function parseText(input) {
@@ -555,6 +625,7 @@ export const supportedFormatSummary = [
   '单字段文本',
   '接码链接、接码号码与短信码格式',
   'Cookie（JSON、Netscape、请求头格式）',
+  'Base64 编码的 Cookie（可单独粘贴，也可混在账号卡密里）',
   '多行批量整理（每行一个卡密）',
   '邮箱登录地址自动推导',
 ];
