@@ -526,6 +526,56 @@ function parseComma(raw) {
   return result('逗号分隔格式', fields, ['未明确标注的列按顺序保留为附加字段，请核对其含义。']);
 }
 
+// 姓名+账号版式（pgid Twitter新号带邮箱等）：姓名（可含空格）+ 账号串 +
+// 邮箱 + 邮箱密码，空白分隔、无其他分隔符。例如：
+// "John Smith Ab3xY9kQ\njohn@example.com Pass#123$4"
+// 识别要点：全文只有一个邮箱；邮箱前的最后一个串是账号（带数字或大小写
+// 混合），它之前的串全部是姓名词。该版式没有独立的账号密码，邮箱后
+// 第一个串是邮箱密码。pgid 的整理会丢掉姓名，本工具保留为「姓名」字段。
+function looksLikeNameWord(value) {
+  return /^[A-Z]$/u.test(value)
+    || /^[A-Z][a-z]+$/u.test(value)
+    || /^[A-Z][a-z]+(?:[-'][A-Z][a-z]+)+$/u.test(value)
+    || /^[A-Z][a-z]*[A-Z][a-z]+$/u.test(value); // McDonald / MacArthur
+}
+function looksLikeAccountId(value) {
+  if (!/^[A-Za-z0-9._-]+$/u.test(value) || value.length < 4) return false;
+  if (looksLikeNameWord(value)) return false;
+  return /\d/u.test(value) || (/[a-z]/u.test(value) && /[A-Z]/u.test(value)) || /[._-]/u.test(value) || /^[a-z]{5,}$/u.test(value);
+}
+function parseNamePrefixed(raw) {
+  if (/-{3,}|[|,:，;；]/u.test(raw)) return null; // 有其他分隔符的交给对应解析器
+  const parts = raw.trim().split(/\s+/u).filter(Boolean);
+  if (parts.length < 4 || parts.length > 7) return null;
+  const emailIndexes = parts.map((p, i) => EMAIL_RE.test(p) ? i : -1).filter(i => i >= 0);
+  if (emailIndexes.length !== 1) return null;
+  const eIdx = emailIndexes[0];
+  const before = parts.slice(0, eIdx);
+  const after = parts.slice(eIdx + 1);
+  if (before.length < 2 || before.length > 4) return null;
+  const account = before.at(-1);
+  const nameParts = before.slice(0, -1);
+  if (!looksLikeAccountId(account)) return null;
+  // 单词姓名只认严格的首字母大写纯字母词（或 2-4 字中文名），避免把
+  // "DemoUser DemoPass1 邮箱 邮箱密码" 这类账号密码误认成姓名+账号。
+  const nameOk = nameParts.length === 1
+    ? (/^[A-Z][a-z]+$/u.test(nameParts[0]) || /^[\u4e00-\u9fff]{2,4}$/u.test(nameParts[0]))
+    : nameParts.every(looksLikeNameWord);
+  if (!nameOk) return null;
+  const fields = [['姓名', nameParts.join(' ')], ['账号', account], ['邮箱', parts[eIdx]]];
+  if (after[0]) fields.push(['邮箱密码', after[0]]);
+  const login = mailLoginFor(parts[eIdx]);
+  if (login) fields.push(['邮箱登录地址', login]);
+  const extras = [];
+  for (const part of after.slice(1)) {
+    if (looksLikeTwoFactor(part)) fields.push(['2FA代码', part]);
+    else if (looksLikeToken(part)) fields.push(['Token', part]);
+    else extras.push(part);
+  }
+  if (extras.length) fields.push(['尾部字段', extras.join(' ')]);
+  return result('姓名+账号格式', fields, ['识别到姓名+账号的版式：姓名后的串为账号。未发现独立的账号密码，如与邮箱密码相同请自行核对。']);
+}
+
 function parseWhitespace(raw) {
   const parts = raw.trim().split(/\s+/u).filter(Boolean);
   if (parts.length < 2) return null;
@@ -581,8 +631,8 @@ function parseSingleField(raw) {
   return result('单字段', [['账号', trimmed]]);
 }
 
-const SINGLE_LINE_PARSERS = [parseLabeledInline, parseLabeledGlued, parsePickupLink, splitMixed, parseCookieJson, parseCookieHeader, parseBase64CookieCard, splitDash, parseComma, splitColonPipe, parseWhitespace, parseSingleField];
-const MULTI_LINE_PARSERS = [parseLabeled, parseInstagramLayout, parseAppleCompact, parseSmsCode];
+const SINGLE_LINE_PARSERS = [parseLabeledInline, parseLabeledGlued, parsePickupLink, splitMixed, parseCookieJson, parseCookieHeader, parseBase64CookieCard, splitDash, parseComma, splitColonPipe, parseNamePrefixed, parseWhitespace, parseSingleField];
+const MULTI_LINE_PARSERS = [parseLabeled, parseInstagramLayout, parseNamePrefixed, parseAppleCompact, parseSmsCode];
 
 export function parseText(input) {
   const raw = String(input ?? '').replace(/\u0000/g, '').trim();
@@ -622,6 +672,7 @@ export const supportedFormatSummary = [
   '逗号分隔文本',
   '冒号或竖线分隔文本',
   '空格、制表符或换行分隔的简单文本',
+  '姓名+账号+邮箱+邮箱密码的版式（姓名可含空格）',
   '单字段文本',
   '接码链接、接码号码与短信码格式',
   'Cookie（JSON、Netscape、请求头格式）',

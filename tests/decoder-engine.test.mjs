@@ -258,4 +258,42 @@ const cookieB64NonCookie = parseText(`demoAcct|DemoPass1|${b64NotCookie}`);
 assert.notEqual(cookieB64NonCookie.format, 'Cookie（Base64 JSON）');
 assert.notEqual(cookieB64NonCookie.format, '账号 + Cookie（Base64）');
 
-console.log('decoder-engine regression tests passed (51 cases)');
+// 姓名+账号版式（v0.8）：姓名（可含空格）+ 账号串 + 邮箱 + 邮箱密码，
+// 对照 pgid 整理口径（pgid 丢姓名，本工具保留）。以下均为虚构示例值。
+const nameTwoLine = parseText('John Smith Ab3xY9kQ\njohn.smith@example.com Pass#123$4');
+assert.equal(nameTwoLine.format, '姓名+账号格式');
+assert.ok(nameTwoLine.text.includes('姓名：John Smith'));
+assert.ok(nameTwoLine.text.includes('账号：Ab3xY9kQ'));
+assert.ok(nameTwoLine.text.includes('邮箱：john.smith@example.com'));
+assert.ok(nameTwoLine.text.includes('邮箱密码：Pass#123$4'));
+assert.ok(nameTwoLine.text.includes('邮箱登录地址：mail.example.com'));
+assert.ok(!nameTwoLine.text.includes('密码：Smith'));
+
+const nameSingleLine = parseText('John Smith Ab3xY9kQ john.smith@example.com Pass#123$4');
+assert.equal(nameSingleLine.format, '姓名+账号格式');
+assert.ok(nameSingleLine.text.includes('账号：Ab3xY9kQ'));
+assert.ok(nameSingleLine.text.includes('邮箱密码：Pass#123$4'));
+
+const nameNoMailPass = parseText('Mary Jane Watson Zx9Qw8Er mary@example.com');
+assert.equal(nameNoMailPass.format, '姓名+账号格式');
+assert.ok(nameNoMailPass.text.includes('姓名：Mary Jane Watson'));
+assert.ok(nameNoMailPass.text.includes('账号：Zx9Qw8Er'));
+assert.ok(!nameNoMailPass.text.includes('邮箱密码'));
+
+const nameCjk = parseText('张三丰 Ab3xY9kQ zhang@example.com Pass#123');
+assert.equal(nameCjk.format, '姓名+账号格式');
+assert.ok(nameCjk.text.includes('姓名：张三丰'));
+assert.ok(nameCjk.text.includes('账号：Ab3xY9kQ'));
+
+// 负例：小写词串不是姓名，不得认成姓名+账号版式。
+const nameNegativeLower = parseText('alice wonderland X9k2Q alice@example.com secret1');
+assert.notEqual(nameNegativeLower.format, '姓名+账号格式');
+assert.ok(nameNegativeLower.text.includes('账号：alice'));
+
+// 负例：账号+密码+邮箱+邮箱密码不得误认成姓名+账号。
+const nameNegativeUserPass = parseText('DemoUser DemoPass1 user@example.com MailPass');
+assert.notEqual(nameNegativeUserPass.format, '姓名+账号格式');
+assert.ok(nameNegativeUserPass.text.includes('账号：DemoUser'));
+assert.ok(nameNegativeUserPass.text.includes('邮箱密码：MailPass'));
+
+console.log('decoder-engine regression tests passed (57 cases)');
