@@ -327,4 +327,20 @@ const nameOnet = parseText('Jan Kowalski Ab3xY9kQ jan.kowalski@onet.pl Pass#123'
 assert.equal(nameOnet.format, '姓名+账号格式');
 assert.ok(nameOnet.text.includes('邮箱登录地址：poczta.onet.pl'));
 
-console.log('decoder-engine regression tests passed (61 cases)');
+// 两行四字段卡（账号 密码 / 邮箱 邮箱密码）批量时也要配对成一张，
+// 且不得误认成姓名卡；同批的普通单行卡不受影响。
+const batchFourField = parseText('DemoUser DemoPass1\nuser@example.com MailPass\ndemoUser----DemoPass!');
+assert.equal(batchFourField.format, '批量整理');
+assert.ok(batchFourField.text.includes('卡密2整理'));
+assert.ok(!batchFourField.text.includes('卡密3整理'));
+assert.ok(batchFourField.text.includes('账号：DemoUser'));
+assert.ok(batchFourField.text.includes('邮箱密码：MailPass'));
+assert.ok(!batchFourField.text.includes('姓名：'));
+
+// 防误合并：一行一张的双字段批量（第二行不是邮箱开头）保持逐行。
+const batchTwoField = parseText('userA PassA1\nuserB PassB2');
+assert.equal(batchTwoField.format, '批量整理');
+assert.ok(batchTwoField.text.includes('卡密2整理'));
+assert.ok(batchTwoField.text.includes('账号：userB'));
+
+console.log('decoder-engine regression tests passed (63 cases)');

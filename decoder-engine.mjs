@@ -663,7 +663,21 @@ export function parseText(input) {
       for (let i = 0; i < lines.length; i++) {
         const next = lines[i + 1];
         if (next && EMAIL_RE.test(next.split(/\s+/u)[0])) {
-          const pair = tryParsers(MULTI_LINE_PARSERS, `${lines[i]}\n${next}`);
+          const pairText = `${lines[i]}\n${next}`;
+          let pair = tryParsers(MULTI_LINE_PARSERS, pairText);
+          if (!pair) {
+            // Two-line four-field card ("账号 密码" / "邮箱 邮箱密码"): the
+            // same tokens on one line parse as one card, so pair them too.
+            // Guarded to a 2-token first line and a single email overall so
+            // genuine one-card-per-line batches are not merged.
+            const firstTokens = lines[i].split(/\s+/u).filter(Boolean);
+            const nextTokens = next.split(/\s+/u).filter(Boolean);
+            const emailCount = [...firstTokens, ...nextTokens].filter(token => EMAIL_RE.test(token)).length;
+            if (firstTokens.length === 2 && !firstTokens.some(token => EMAIL_RE.test(token))
+              && nextTokens.length >= 2 && nextTokens.length <= 3 && emailCount === 1) {
+              pair = parseWhitespace(pairText);
+            }
+          }
           if (pair) { blocks.push(pair); i++; continue; }
         }
         const one = tryParsers([parseSmsCode, ...SINGLE_LINE_PARSERS], lines[i]);
