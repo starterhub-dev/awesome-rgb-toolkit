@@ -10,6 +10,7 @@ function mailLoginFor(email) {
   if (/^(?:gmail|googlemail)\./u.test(domain)) return 'accounts.google.com';
   if (/^qq\./u.test(domain)) return 'mail.qq.com';
   if (/^(?:outlook|hotmail|live)\./u.test(domain)) return 'live.com';
+  if (/^onet\.pl$/u.test(domain)) return 'poczta.onet.pl';
   return `mail.${domain}`;
 }
 const LABELS = [
@@ -644,14 +645,31 @@ export function parseText(input) {
   const parsed = tryParsers(MULTI_LINE_PARSERS, raw);
   if (parsed) return parsed;
   // Batch mode (pgid): multiple lines are parsed one by one, each rendered
-  // as its own "卡密N整理" block; blank lines are skipped.
+  // as its own "卡密N整理" block; blank lines are skipped. Blank-line blocks
+  // are parsed as whole cards first; without blank lines, two-line cards
+  // (name layout: "姓名 账号" / "邮箱 邮箱密码") are paired: when the next
+  // line starts with an email token, try the multi-line parsers on the pair
+  // and emit one block, otherwise fall back to per-line parsing.
   const lines = raw.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
   if (lines.length >= 2) {
     const blocks = [];
-    for (const line of lines) {
-      const one = tryParsers([parseSmsCode, ...SINGLE_LINE_PARSERS], line);
-      if (!one) return { ok: false, format: '', fields: [], text: '', warnings: [], error: '暂时无法可靠识别。请检查分隔符，或改用一行一个“字段名：内容”的形式。' };
-      blocks.push(one);
+    const blankBlocks = raw.split(/\n[ \t]*\n/u).map(block => block.trim()).filter(Boolean);
+    const parsedBlocks = blankBlocks.length >= 2
+      ? blankBlocks.map(block => tryParsers(MULTI_LINE_PARSERS, block) ?? tryParsers([parseSmsCode, ...SINGLE_LINE_PARSERS], block))
+      : null;
+    if (parsedBlocks && parsedBlocks.every(Boolean)) {
+      blocks.push(...parsedBlocks);
+    } else {
+      for (let i = 0; i < lines.length; i++) {
+        const next = lines[i + 1];
+        if (next && EMAIL_RE.test(next.split(/\s+/u)[0])) {
+          const pair = tryParsers(MULTI_LINE_PARSERS, `${lines[i]}\n${next}`);
+          if (pair) { blocks.push(pair); i++; continue; }
+        }
+        const one = tryParsers([parseSmsCode, ...SINGLE_LINE_PARSERS], lines[i]);
+        if (!one) return { ok: false, format: '', fields: [], text: '', warnings: [], error: '暂时无法可靠识别。请检查分隔符，或改用一行一个“字段名：内容”的形式。' };
+        blocks.push(one);
+      }
     }
     const text = blocks.map((block, index) => `卡密${index + 1}整理\n${block.text}`).join('\n\n');
     const warnings = [...new Set(blocks.flatMap(block => block.warnings))];

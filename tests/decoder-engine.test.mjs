@@ -296,4 +296,35 @@ assert.notEqual(nameNegativeUserPass.format, '姓名+账号格式');
 assert.ok(nameNegativeUserPass.text.includes('账号：DemoUser'));
 assert.ok(nameNegativeUserPass.text.includes('邮箱密码：MailPass'));
 
-console.log('decoder-engine regression tests passed (57 cases)');
+// 批量配对（v0.9）：两行一张的姓名卡批量粘贴不得逐行拆错。以下均为虚构示例值。
+const batchNameCards = parseText('John Smith Ab3xY9kQ\njohn.smith@example.com Pass#123$4\nMary Watson Zx9Qw8Er\nmary@example.com Secret#99');
+assert.equal(batchNameCards.format, '批量整理');
+assert.ok(batchNameCards.text.includes('卡密2整理'));
+assert.ok(!batchNameCards.text.includes('卡密3整理'));
+assert.ok(batchNameCards.text.includes('账号：Ab3xY9kQ'));
+assert.ok(batchNameCards.text.includes('账号：Zx9Qw8Er'));
+assert.ok(batchNameCards.text.includes('邮箱密码：Secret#99'));
+assert.ok(!batchNameCards.text.includes('密码：Smith'));
+
+// 姓名卡与普通单行卡混排：配对只吃姓名卡的两行，单行卡照常逐行。
+const batchMixed = parseText('John Smith Ab3xY9kQ\njohn.smith@example.com Pass#123$4\ndemoUser----DemoPass!');
+assert.equal(batchMixed.format, '批量整理');
+assert.ok(batchMixed.text.includes('卡密2整理'));
+assert.ok(!batchMixed.text.includes('卡密3整理'));
+assert.ok(batchMixed.text.includes('账号：Ab3xY9kQ'));
+assert.ok(batchMixed.text.includes('账号：demoUser'));
+
+// 奇数行兜底：单行卡在前、姓名卡在后，配对从第二行开始。
+const batchOddLines = parseText('demoUser----DemoPass!\nJohn Smith Ab3xY9kQ\njohn.smith@example.com Pass#123$4');
+assert.equal(batchOddLines.format, '批量整理');
+assert.ok(batchOddLines.text.includes('卡密2整理'));
+assert.ok(!batchOddLines.text.includes('卡密3整理'));
+assert.ok(batchOddLines.text.includes('账号：demoUser'));
+assert.ok(batchOddLines.text.includes('账号：Ab3xY9kQ'));
+
+// onet.pl 邮箱登录走官方入口 poczta.onet.pl，不用 mail. 推导。
+const nameOnet = parseText('Jan Kowalski Ab3xY9kQ jan.kowalski@onet.pl Pass#123');
+assert.equal(nameOnet.format, '姓名+账号格式');
+assert.ok(nameOnet.text.includes('邮箱登录地址：poczta.onet.pl'));
+
+console.log('decoder-engine regression tests passed (61 cases)');
