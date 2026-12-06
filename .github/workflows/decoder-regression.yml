@@ -1,0 +1,43 @@
+name: Decoder Regression
+
+# 解码器代码或样本库改动时，自动全量重验全部合成样本并逐类报告。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'decoder-engine.mjs'
+      - 'decoder.html'
+      - 'tests/**'
+      - '.github/workflows/decoder-regression.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  revalidate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+      - name: Run regression tests (63 cases)
+        run: node tests/decoder-engine.test.mjs
+      - name: Run synthetic sample library (full revalidation)
+        run: node tests/run-samples.mjs --report tests/last-run-report.md --json tests/last-run.json
+      - name: Publish per-category report to job summary
+        if: always()
+        run: |
+          if [ -f tests/last-run-report.md ]; then
+            cat tests/last-run-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '全量重验未生成报告（运行器提前失败）。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload revalidation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decoder-revalidation-report
+          path: |
+            tests/last-run-report.md
+            tests/last-run.json
+          if-no-files-found: ignore
